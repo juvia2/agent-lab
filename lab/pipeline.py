@@ -185,17 +185,28 @@ class Lab:
         self.notifier.digest(self.ledger.get(exp["id"]), f"{exp['id']} 중단했습니다. 이어서 하려면 `/resume {exp['id']}`")
         return f"{exp['id']} 중단함."
 
-    def resume(self, exp_id: str) -> str:
+    def set_budget_unlimited(self, exp_id: str) -> str:
+        """연구자가 이 실험 스레드에서 '한도 없이 끝까지'라고 한 실험에 표시한다(이 실험만). LAB_RULES '토큰 한도' 절."""
+        exp = self.ledger.get(exp_id)
+        if not exp:
+            return f"{exp_id}: 없는 실험입니다."
+        self._set_meta(exp["id"], budget_unlimited=True)
+        self.ledger.add_event(exp["id"], "progress", "연구자 지시: 토큰 한도 없이 끝까지 진행")
+        tail = " 지금은 일시정지 상태라 `/resume` 으로 이어가야 합니다." if exp["status"] == "paused" else ""
+        return f"{exp['id']}: 토큰 한도 없이 끝까지 진행하도록 표시함. 인프라 장애로 끊기면 리셋 뒤 자동 재개합니다.{tail}"
+
+    def resume(self, exp_id: str, *, keep_cooldowns: bool = False) -> str:
         exp = self.ledger.get(exp_id)
         if not exp:
             return f"{exp_id}: 없는 실험입니다."
         if exp["status"] not in ("failed", "paused", "stopped"):
             return f"{exp['id']}는 {STATUS_LABEL[exp['status']]} 상태라 재개할 수 없습니다."
         fields: dict = {"error": None}
-        if exp["status"] == "paused" and (exp.get("error") == "토큰 예산 초과" or self._meta(exp["id"]).get("stop_kind") == "budget"):
+        if exp["status"] == "paused" and (exp.get("error") == "토큰 예산 초과" or self._meta(exp["id"]).get("stop_kind") == "budget") \
+                and not self._meta(exp["id"]).get("budget_unlimited"):
             fields["token_budget"] = exp["token_budget"] + self.cfg.token_budget
-        if hasattr(self.client, "reset_cooldowns"):      # 한도·로그인을 고친 뒤 이어가는 경우가 많다
-            self.client.reset_cooldowns()
+        if hasattr(self.client, "reset_cooldowns") and not keep_cooldowns:   # 한도·로그인을 고친 뒤 이어가는 경우가 많다
+            self.client.reset_cooldowns()                  # 감시자의 자동 재개는 쿨다운을 지우지 않는다(리셋 시각까지 기다림)
         if exp["approval_reasons"] and not exp["approved"]:
             self.ledger.update(exp["id"], status="awaiting_approval", **fields)
             self.notifier.ask_approval(self.ledger.get(exp["id"]), json.loads(exp["approval_reasons"]),
@@ -325,7 +336,8 @@ class Lab:
             return f"{exp_id}: 없는 실험입니다."
         lines = [f"{e['id']} — {e['title']}",
                  f"상태: {STATUS_LABEL[e['status']]} / 단계: {PHASE_LABEL.get(e['phase'], e['phase'])}",
-                 f"토큰: {e['tokens_used']:,} / {e['token_budget']:,}"]
+                 f"토큰: {e['tokens_used']:,} / " + ("무제한(연구자 지시)" if json.loads(e.get("meta_json") or "{}").get("budget_unlimited")
+                                                   else f"{e['token_budget']:,}")]
         meta = json.loads(e.get("meta_json") or "{}")
         if meta.get("consult"):
             lines.append("자문 대상: " + ", ".join(label(r) for r in meta["consult"]))
@@ -433,12 +445,14 @@ class Lab:
         """정지. 사람이 정해야 하는 것(예산 한도 소진, 감시자가 이미 한 번 조치한 단계)만 '결정 필요'로 바로 알린다.
         나머지는 하루 요약에 남기고 감시자(watch.py)가 watchdog_min 뒤 재개를 시도한다."""
         phase = self.ledger.get(eid)["phase"]
-        tried = (self._meta(eid).get("watchdog") or {}).get(phase, 0)
+        meta = self._meta(eid)
+        tried = (meta.get("watchdog") or {}).get(phase, 0)
+        unlimited_infra = bool(meta.get("budget_unlimited")) and kind == "infra"   # 한도 없는 실험의 인프라 정지는 리셋 때까지 반복 재개(알림은 요약으로만)
         self._set_meta(eid, stop_kind=kind)
         self.ledger.update(eid, status=status, error=_short(text, 1000))
         self.ledger.add_event(eid, status, f"[{STOP_LABEL[kind]}] {text}")
         exp = self.ledger.get(eid)
-        if kind == "budget" or tried >= 1:
+        if kind == "budget" or (tried >= 1 and not unlimited_infra):
             self.notifier.post(exp, f"**결정 필요** {eid} ({STOP_LABEL[kind]}, {PHASE_LABEL.get(phase, phase)} 단계)\n"
                                     f"{_short(text, 1200)}\n이어서 하려면 `/resume {eid}`, 그만두려면 `/stop {eid}`")
         else:
@@ -501,6 +515,8 @@ class Lab:
     def _usage_cb(self, eid: str):
         def cb(n: int) -> None:
             used = self.ledger.add_tokens(eid, n)
+            if self._meta(eid).get("budget_unlimited"):      # 연구자가 한도 없이 끝까지 하라고 한 실험(LAB_RULES)
+                return
             budget = self.ledger.get(eid)["token_budget"]
             if used > budget:
                 cap = self.cfg.token_budget_max
@@ -751,7 +767,7 @@ class Lab:
         if not approved_hash:
             return self._fail(eid, "승인된 실행 명세가 없음")
         try:
-            check_protocol(d, approved_hash)
+            approved_commands = check_protocol(d, approved_hash)["run_commands"]
         except (ValueError, KeyError, OSError) as error:
             return self._fail(eid, f"구현 전 실행 명세 오류: {error}")
         if not self._prebuild(exp):
@@ -782,6 +798,10 @@ class Lab:
         if frozen:
             task = ("## 끝난 선행 단계\n전문가가 만든 아래 산출물은 고정됐다. 읽어서 쓰고 바꾸지 마세요(바꾸면 실패). "
                     "문제가 있으면 고치지 말고 status=partial 로 보고하세요.\n" + "\n".join(f"- {f}" for f in list(frozen)[:60]) + "\n\n" + task)
+        # 아래 검사는 문자열 그대로 비교하므로, 개발자가 이름을 추측하지 않게 승인 명령을 그대로 보여 준다(EXP-002).
+        task += ("\n\n## 승인된 본 실행 명령\n아래 명령이 이 문자열 그대로 동작하게 구현하고, "
+                 "`finish_build`의 entrypoints 에 한 글자도 바꾸지 말고 모두 넣으세요. 명령을 바꿔야 하면 `request_change`로 멈추세요.\n"
+                 + "\n".join(f"- `{c}`" for c in approved_commands))
         self._say(eid, f"{label('developer')} {'수정' if fix_note else '구현'} 시작")
         res = self._call(eid, "developer", self._header(exp, stage) + "\n\n" + task, network=network, host=host)
         b = res.terminal

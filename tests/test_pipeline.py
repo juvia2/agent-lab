@@ -474,6 +474,15 @@ def test_execute_prompt_scopes_out_report_stage(make_lab):
     assert prompts and "report/report.md" in prompts[0] and "다음 단계" in prompts[0]
 
 
+def test_build_prompt_lists_approved_run_commands(make_lab):
+    """EXP-002: 개발자가 승인 명령을 몰라 진입점 이름을 추측했다가 문자열 비교에서 탈락했다."""
+    lab, _ = make_lab(script())
+    exp = submit(lab)
+    approve_plan_and_finish(lab, exp)
+    prompts = [p for role, p in lab.client.prompts if role == "developer" and "build(구현)" in p]
+    assert prompts and "PYTHONPATH=code python3 code/run_experiment.py" in prompts[0]
+
+
 def test_memo_post_is_readable():
     """디스코드 메모 글: 소제목·목록으로 나누고, 빈 항목은 빼고, 이름은 다시 쓰지 않는다."""
     from lab.pipeline import memo_post

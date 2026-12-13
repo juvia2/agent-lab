@@ -20,12 +20,14 @@ def watchdog_tick(lab, now: float | None = None) -> list[str]:
         meta = json.loads(exp.get("meta_json") or "{}")
         if meta.get("stop_kind") not in RECOVERABLE or exp["updated_at"] > now - lab.cfg.watchdog_min * 60:
             continue
+        # 한도 없이 끝까지 가는 실험(LAB_RULES)의 인프라 정지는 모델 쿨다운이 풀릴 때마다 재개한다. 횟수 제한 없음.
+        forever = bool(meta.get("budget_unlimited")) and meta.get("stop_kind") == "infra"
         tries = meta.get("watchdog") or {}
-        if tries.get(exp["phase"], 0) >= 1:
+        if not forever and tries.get(exp["phase"], 0) >= 1:
             continue
         tries[exp["phase"]] = tries.get(exp["phase"], 0) + 1
         lab._set_meta(exp["id"], watchdog=tries)
-        msg = lab.resume(exp["id"])
+        msg = lab.resume(exp["id"], keep_cooldowns=forever)
         lab.ledger.add_event(exp["id"], "watchdog", f"연구실장 자동 조치: {msg}")
         lab.notifier.digest(lab.ledger.get(exp["id"]), f"연구실장 자동 조치({exp['phase']} 단계 정지 {lab.cfg.watchdog_min}분 경과): {msg}")
         acted.append(exp["id"])
