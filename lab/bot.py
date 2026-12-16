@@ -281,7 +281,18 @@ class DiscordNotifier(Notifier):
         view = discord.ui.View(timeout=None)
         view.add_item(CommandApprovalButton("ok", exp["id"], req["id"]))
         view.add_item(CommandApprovalButton("no", exp["id"], req["id"]))
-        await self._send(ch, f"<@{self.cfg.discord_owner_id}> " + command_approval_text(exp, req), view=view)
+        text = f"<@{self.cfg.discord_owner_id}> " + command_approval_text(exp, req)
+        member = self.members.get(req.get("role"))
+        if member is not None and member.is_ready() and isinstance(ch, (discord.TextChannel, discord.Thread)):
+            try:                          # 요청한 담당자가 자기 이름으로 올린다(버튼도 그 봇이 받는다)
+                await self._send(member.get_channel(ch.id) or await member.fetch_channel(ch.id), text, view=view)
+                return
+            except discord.DiscordException:
+                log.warning("%s 봇으로 승인 요청 전송 실패 → 연구실장 봇이 대신 보냄", req.get("role"))
+        if req.get("role"):
+            from .agents import label
+            text = f"**{label(req['role'])}**\n{text}"
+        await self._send(ch, text, view=view)
 
     # ---- 비동기 구현 ----
     async def _channel_for(self, exp):

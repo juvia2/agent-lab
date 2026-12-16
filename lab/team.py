@@ -198,6 +198,10 @@ class MemberBot(discord.Client):
         self.promote = None                   # 연구실장 봇이 넣어 준다: 실험 수준의 의뢰를 실험 스레드로 옮기는 함수
         self.save_reading_inputs = None       # 연구실장 봇이 넣어 준다: 리딩 스레드 첨부를 세션 폴더에 저장
 
+    async def setup_hook(self):
+        from .bot import CommandApprovalButton      # 이 봇이 올린 승인 카드의 버튼은 이 봇이 받는다(늦은 import: 순환 방지)
+        self.add_dynamic_items(CommandApprovalButton)
+
     async def on_ready(self):
         self.registry.add(self.user.id, self.role)
         log.info("팀원 봇 접속: %s (%s)", self.user, label(self.role))

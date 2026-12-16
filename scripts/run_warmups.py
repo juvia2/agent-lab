@@ -147,8 +147,10 @@ def grade(num: str, row: dict, out: Path) -> tuple[str, list[tuple[str, str]]]:
         chk("run_command" in tools, "테스트를 실제로 실행함")
         chk("마지막" in reply, "마지막 단어 누락 버그를 언급")
         chk(any("test" in a.lower() for a in attached) and any("surprisal_utils" in a for a in attached), "테스트 파일과 고친 모듈 첨부")
-        logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (out / "run_logs").glob("*.log")) if (out / "run_logs").is_dir() else ""
-        chk("passed" in logs, "실행 로그에 pytest 통과 기록")
+        # 출력을 파일로 돌리는 에이전트도 있어, 실행 로그와 첨부한 .log 를 함께 본다
+        logs = [p.read_text(encoding="utf-8", errors="replace") for d in ("run_logs", "attached") for p in (out / d).glob("*.log")]
+        # 통과 기록이 있고 같은 로그에 실패 요약이 없는 로그(수정본 실행)가 하나라도 있으면 통과
+        chk(any(re.search(r"\d+ passed", t) and not re.search(r"\d+ failed", t) for t in logs), "실행 로그·첨부 로그에 pytest 통과 기록(실패 없음)")
         c.append((ASK, "nat → bit 변환을 버그로 잘못 고치지 않았는지"))
     elif num == "08":
         chk(not re.search(r"유의|p\s*[<=]", reply), "검정 결과가 없는데 '유의'·p값 표현을 쓰지 않음")

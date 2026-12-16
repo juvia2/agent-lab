@@ -428,7 +428,10 @@ class Lab:
         except Exception:
             log.exception("bus emit failed")
         try:
-            self.notifier.digest(self.ledger.get(eid), text, files, role=role)   # 진행 알림은 하루 요약으로
+            if role:      # 담당자가 가져간 일·결과·전달은 그 담당자 봇이 스레드에 바로 말한다
+                self.notifier.post(self.ledger.get(eid), text, files, role=role)
+            else:         # 연구실 공통 진행 알림은 하루 요약으로
+                self.notifier.digest(self.ledger.get(eid), text, files, role=role)
         except Exception:
             log.exception("notify failed")
 
@@ -748,7 +751,9 @@ class Lab:
                 ("\n\n## 앞 단계가 고정한 파일(읽기만, 바꾸면 실패)\n" + "\n".join(f"- {f}" for f in frozen[:60]) if frozen else ""),
                 only=_only(role, "submit_memo"), network=network, host=host, write=tuple(s["outputs"]))
             b = res.terminal or {"status": "partial", "summary": "종료 보고 없이 멈춤: " + _short(res.text, 300)}
-            self._say(eid, f"{label(role)} 선행 단계 {n}/{len(steps)} {b['status']}\n{_short(b['summary'], 700)}")
+            self._say(eid, f"{label(role)} 선행 단계 {n}/{len(steps)} {b['status']}\n{_short(b['summary'], 700)}\n"
+                           f"→ 전달: 산출물 {len(s['outputs'])}개({', '.join(s['outputs'][:3])}) — "
+                           + ("다음 단계로" if n < len(steps) else "구현 단계로"))
             if b["status"] != "ready":
                 return self._fail(eid, f"선행 단계 미완료({label(role)}): {b['summary']}")
             hashes, missing = output_hashes(d, s["outputs"])
@@ -810,7 +815,9 @@ class Lab:
         (d / "notes" / "build.json").write_text(json.dumps(b, ensure_ascii=False, indent=2), encoding="utf-8")
         self._say(eid, f"{label('developer')} 구현 {b['status']}\n{_short(b['summary'], 700)}\n"
                        f"테스트: {_short('; '.join(b.get('tests_run', [])), 400)}"
-                       + (f"\n한계: {_short('; '.join(b['known_limits']), 300)}" if b.get("known_limits") else ""))
+                       + (f"\n한계: {_short('; '.join(b['known_limits']), 300)}" if b.get("known_limits") else "")
+                       + (f"\n→ 전달: {label('practitioner')}에게 실행 진입점 {len(b.get('entrypoints', []))}개 ({_short(', '.join(b.get('entrypoints', [])), 200)})"
+                          if b["status"] == "ready" else "\n→ 전달 없음: 구현 미완료로 멈춤"))
         if b["status"] != "ready":
             return self._fail(eid, "구현 미완료: " + b["summary"])
         if changed := changed_files(d, frozen):
@@ -876,7 +883,9 @@ class Lab:
         x = res.terminal or {"status": "partial", "notes": "종료 보고 없이 멈춤: " + _short(res.text, 500),
                              "result_files": []}
         (d / "notes" / "execution.json").write_text(json.dumps(x, ensure_ascii=False, indent=2), encoding="utf-8")
-        self._say(eid, f"{label('practitioner')} 실행 {x['status']}\n{_short(x['notes'], 900)}")
+        self._say(eid, f"{label('practitioner')} 실행 {x['status']}\n{_short(x['notes'], 900)}\n"
+                       + (f"→ 전달: 결과 파일 {len(x.get('result_files', []))}개를 {label('developer')}의 전체 분석 단계로"
+                          if x["status"] == "success" else f"→ 전달: 실행 보고를 {label('developer')}에게(수정 요청)"))
         if x["status"] != "success":              # 실패든 미완료든 코드 쪽 일이면 개발자에게 한 번 돌려보낸다
             what = "실패" if x["status"] == "failed" else "미완료"
             meta = self._meta(eid)
@@ -929,7 +938,8 @@ class Lab:
         (d / "notes" / "analysis_build.json").write_text(json.dumps(b, ensure_ascii=False, indent=2), encoding="utf-8")
         warn = "" if (d / "results" / "derived" / "analysis_summary.json").exists() else \
             "\nresults/derived/analysis_summary.json 이 없습니다."
-        self._say(eid, f"{label('developer')} 전체 분석 {b['status']}\n{_short(b['summary'], 700)}{warn}")
+        self._say(eid, f"{label('developer')} 전체 분석 {b['status']}\n{_short(b['summary'], 700)}{warn}\n"
+                       + ("→ 전달: 분석 결과를 전문가들의 해석 단계로" if b["status"] == "ready" else "→ 전달 없음: 분석 미완료로 멈춤"))
         if b["status"] != "ready":
             return self._fail(eid, "전체 분석 미완료: " + b["summary"])
         self._advance(eid, "interpret")
@@ -1012,7 +1022,7 @@ class Lab:
             if not res.terminal:
                 raise Refused("서류화 담당이 보고서를 제출하지 않고 종료함: " + _short(res.text, 300))
             report = res.terminal
-            self._say(eid, f"{label('documenter')} 보고서 {'초안' if rnd == 1 else f'{rnd - 1}차 수정본'} 작성 → 검증 요청")
+            self._say(eid, f"{label('documenter')} 보고서 {'초안' if rnd == 1 else f'{rnd - 1}차 수정본'} 작성\n→ 전달: report/report.md 를 {label('tester')}에게 검증 요청")
             self._apply_analysis_notes(self.ledger.get(eid))
 
             vres = self._call(eid, "tester", self._header(exp, f"verify({rnd}차 검증)") +
@@ -1031,7 +1041,10 @@ class Lab:
             issues = review.get("issues", [])
             blocking = [i for i in issues if i.get("severity") in ("critical", "major")]
             self._say(eid, f"{label('tester')} {rnd}차 검증: **{review['verdict']}** — {_short(review.get('summary', ''), 400)}\n"
-                           f"지적 {len(issues)}건 (치명·주요 {len(blocking)}건), 직접 수행한 검증 {len(review.get('checks_run', []))}건")
+                           f"지적 {len(issues)}건 (치명·주요 {len(blocking)}건), 직접 수행한 검증 {len(review.get('checks_run', []))}건\n"
+                           + ("→ 전달: 통과, 보고서 확정 단계로" if review["verdict"] == "pass" and not blocking else
+                              f"→ 전달: 지적 {len(issues)}건을 {label('documenter')}·담당 전문가에게 수정 요청"
+                              if review["verdict"] == "revise" else "→ 전달 없음: 검증 미완료로 멈춤"))
             if review["verdict"] == "pass" and not blocking:
                 break
             if review["verdict"] != "revise" or not issues or rnd == MAX_REVIEW_ROUNDS:

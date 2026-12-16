@@ -318,6 +318,13 @@ class Toolbox:
                 out.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "role": self.role, "kind": kind,
                                       "command": command, "exit_code": r.exit_code, "log": f"logs/{log.name}",
                                       "code_sha256": code_sha256(self.exp_dir)}, ensure_ascii=False) + "\n")
+        if kind == "approved":                         # 승인받은 명령은 실행한 담당자가 결과를 자기 이름으로 알린다
+            try:
+                self.notify.post({"id": self.exp_id}, f"승인받은 명령을 실행했습니다: `{command[:300]}`\n"
+                                  f"결과: exit {r.exit_code}, {r.seconds:.0f}초" + (" (시간 초과)" if r.timed_out else "")
+                                  + f"\n로그: logs/{log.name}", role=self.role)
+            except Exception:
+                pass
         tail = r.output[-6000:]
         head = f"[exit {r.exit_code}] {r.seconds:.0f}초" + (" [시간 초과]" if r.timed_out else "")
         return ToolOutput(f"{head} (전체 로그: logs/{log.name})\n{tail}", is_error=r.exit_code != 0)
